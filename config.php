@@ -12,7 +12,8 @@ define('DB_USER', 'root');
 define('DB_PASS', '');
 
 define('APP_NAME', 'Peminjaman Alat');
-define('MAKS_PINJAM_AKTIF', 3);     // sama dengan batas di sp_ajukan_peminjaman
+define('MAKS_PINJAM_AKTIF', 3);     // jumlah transaksi aktif yang ditampilkan pada ringkasan
+define('MAKS_BARANG_DIPINJAM', 3);  // jumlah unit menunggu + disetujui per peminjam
 define('DENDA_PER_HARI', 2000);     // sama dengan fn_hitung_denda (per hari per unit)
 
 date_default_timezone_set('Asia/Jakarta');

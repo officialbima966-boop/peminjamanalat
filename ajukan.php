@@ -3,8 +3,13 @@ require __DIR__ . '/config.php';
 $user = require_role('peminjam');
 $uid  = (int)$user['id_user'];
 
-$aktif  = (int)q_val('SELECT fn_pinjam_aktif(?)', [$uid]);
-$penuh  = $aktif >= MAKS_PINJAM_AKTIF;
+$barangTerpakai = (int)q_val(
+    "SELECT COALESCE(SUM(jumlah), 0) FROM peminjaman WHERE id_user = ? AND status IN ('menunggu', 'disetujui')",
+    [$uid]
+);
+$sisaKuota = max(0, MAKS_BARANG_DIPINJAM - $barangTerpakai);
+$menunggu = (int)q_val("SELECT COUNT(*) FROM peminjaman WHERE id_user = ? AND status = 'menunggu'", [$uid]);
+$penuh  = $sisaKuota === 0;
 $today  = date('Y-m-d');
 $errors = [];
 
@@ -35,10 +40,11 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
     $tp = parse_date($f['tgl_pinjam']);
     $tk = parse_date($f['tgl_kembali']);
 
-    if ($penuh) { $errors[] = 'Batas ' . MAKS_PINJAM_AKTIF . ' peminjaman aktif sudah tercapai. Kembalikan alat atau tunggu pengajuan diproses.'; }
     if (!isset($stokMap[$f['id_alat']])) { $errors[] = 'Pilih alat yang tersedia.'; }
     if ($jumlah === false || $jumlah <= 0) {
         $errors[] = 'Jumlah harus lebih dari 0.';
+    } elseif ($jumlah > $sisaKuota) {
+        $errors[] = 'Pengajuan melebihi sisa kuota. Maksimal ' . MAKS_BARANG_DIPINJAM . ' unit dihitung dari pengajuan menunggu dan pinjaman aktif; sisa kuota Anda ' . $sisaKuota . ' unit.';
     } elseif (isset($stokMap[$f['id_alat']]) && $jumlah > $stokMap[$f['id_alat']]) {
         $errors[] = 'Jumlah melebihi stok tersedia (' . $stokMap[$f['id_alat']] . ' unit).';
     }
@@ -50,7 +56,12 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
     if (!$errors) {
         try {
             $r = call_proc('CALL sp_ajukan_peminjaman(?,?,?,?,?)', [$uid, $f['id_alat'], $jumlah, $tp, $tk]);
-            set_flash('ok', 'Pengajuan #' . (int)($r['id_peminjaman_baru'] ?? 0) . ' terkirim. Tunggu persetujuan petugas.');
+            $idPeminjaman = (int)($r['id_peminjaman_baru'] ?? 0);
+            if ($idPeminjaman > 0) {
+                set_flash('ok', 'Pengajuan peminjaman #' . $idPeminjaman . ' berhasil dikirim dan menunggu persetujuan petugas.');
+                redirect('peminjaman.php');
+            }
+            set_flash('ok', 'Pengajuan terkirim. Buka riwayat peminjaman untuk melihat struk.');
             redirect('peminjaman.php');
         } catch (PDOException $e) {
             $errors[] = pdo_pesan($e, 'Pengajuan gagal dikirim.');
@@ -63,9 +74,16 @@ render_header('Ajukan peminjaman', 'ajukan');
 <div class="panel form-narrow">
   <div class="panel-body">
     <div class="hint-box">
-      Pinjaman aktif Anda: <strong><?= $aktif ?> dari <?= MAKS_PINJAM_AKTIF ?></strong>.
-      Keterlambatan dikenakan denda <?= rupiah(DENDA_PER_HARI) ?> per hari per unit.
+      Barang yang sedang diajukan atau dipinjam: <strong><?= $barangTerpakai ?> dari <?= MAKS_BARANG_DIPINJAM ?> unit</strong>.
+      <?php if ($menunggu > 0): ?> Ada <?= $menunggu ?> pengajuan menunggu; jumlahnya sudah dihitung dalam batas.<?php endif; ?>
+      Kuota tersedia kembali setelah pengajuan ditolak atau pengembalian disetujui petugas. Stok alat dicadangkan saat pengajuan dikirim. Keterlambatan dikenakan denda <?= rupiah(DENDA_PER_HARI) ?> per hari per unit.
     </div>
+    <?php if ($penuh): ?>
+      <div class="flash flash-error" role="alert">
+        Batas maksimal <?= MAKS_BARANG_DIPINJAM ?> unit sudah tercapai. Tunggu pengembalian disetujui atau minta petugas menolak pengajuan menunggu yang tidak diperlukan.
+        <a href="peminjaman.php">Lihat status peminjaman</a>
+      </div>
+    <?php endif; ?>
     <?php foreach ($errors as $er): ?><div class="flash flash-error" role="alert"><?= e($er) ?></div><?php endforeach; ?>
 
     <?php if (!$alatList): ?>
@@ -84,7 +102,7 @@ render_header('Ajukan peminjaman', 'ajukan');
         </select>
       </label>
       <label class="field">Jumlah unit
-        <input type="number" name="jumlah" min="1" step="1" required value="<?= e($f['jumlah']) ?>" <?= $penuh ? 'disabled' : '' ?>>
+        <input type="number" name="jumlah" min="1" max="<?= $sisaKuota ?>" step="1" required value="<?= e($f['jumlah']) ?>" <?= $penuh ? 'disabled' : '' ?>>
       </label>
       <div class="grid-2">
         <label class="field">Tanggal pinjam

@@ -59,6 +59,16 @@
   var codeInput = document.getElementById('kodeAlat');
   var scannedFlag = document.getElementById('barcodeDipindai');
   if (barcodeInput && codeInput && scannedFlag) {
+    var alatForm = codeInput.form;
+    var isNewTool = alatForm && alatForm.getAttribute('data-new-item') === '1';
+    if (isNewTool && !barcodeInput.value) barcodeInput.value = codeInput.value;
+    if (isNewTool) {
+      codeInput.addEventListener('input', function () {
+        scannedFlag.value = '0';
+        barcodeInput.value = codeInput.value;
+        codeInput.setCustomValidity('');
+      });
+    }
     barcodeInput.addEventListener('input', function () {
       var value = barcodeInput.value.trim();
       scannedFlag.value = value ? '1' : '0';
@@ -141,5 +151,176 @@
     document.getElementById('closeBarcodeScan').addEventListener('click', closeScanner);
     scanner.addEventListener('click', function (event) { if (event.target === scanner) closeScanner(); });
     document.addEventListener('keydown', function (event) { if (event.key === 'Escape' && !scanner.hidden) closeScanner(); });
+  }
+
+  // Notifikasi pengajuan peminjaman real-time untuk petugas/admin
+  var notifWrap = document.getElementById('notifWrap');
+  var notifToggle = document.getElementById('notifToggle');
+  var notifPanel = document.getElementById('notifPanel');
+  var notifBadge = document.getElementById('notifBadge');
+  var notifList = document.getElementById('notifList');
+  if (notifWrap && notifToggle && notifPanel && notifBadge && notifList) {
+    var csrfToken = notifWrap.getAttribute('data-notif-csrf') || '';
+    var lastCount = parseInt(notifWrap.getAttribute('data-notif-count') || '0', 10) || 0;
+    var navPinjam = document.getElementById('navPinjamCount');
+    var navKembali = document.getElementById('navKembaliCount');
+
+    var setBadge = function (el, count) {
+      if (!el) return;
+      el.textContent = String(count);
+      el.hidden = count <= 0;
+    };
+
+    var makeHidden = function (name, value) {
+      var input = document.createElement('input');
+      input.type = 'hidden';
+      input.name = name;
+      input.value = value;
+      return input;
+    };
+
+    var renderNotifItems = function (items) {
+      if (notifPanel.querySelector('details.tolak[open]')) return;
+      notifList.replaceChildren();
+      if (!items.length) {
+        var empty = document.createElement('p');
+        empty.className = 'notif-empty';
+        empty.textContent = 'Belum ada pengajuan peminjaman menunggu.';
+        notifList.appendChild(empty);
+        return;
+      }
+      items.forEach(function (it) {
+        var box = document.createElement('div');
+        box.className = 'notif-item';
+
+        var head = document.createElement('div');
+        head.className = 'notif-item-head';
+        var who = document.createElement('strong');
+        who.textContent = it.peminjam;
+        var num = document.createElement('small');
+        num.textContent = '#' + it.id_peminjaman;
+        head.appendChild(who);
+        head.appendChild(num);
+
+        var meta = document.createElement('div');
+        meta.className = 'notif-item-meta';
+        meta.textContent = it.nama_alat + ' (' + it.jumlah + ' unit) · Pinjam ' + it.tgl_pinjam;
+
+        var actions = document.createElement('div');
+        actions.className = 'notif-item-actions';
+
+        var approveForm = document.createElement('form');
+        approveForm.method = 'post';
+        approveForm.action = 'peminjaman.php';
+        approveForm.appendChild(makeHidden('_csrf', csrfToken));
+        approveForm.appendChild(makeHidden('aksi', 'setujui'));
+        approveForm.appendChild(makeHidden('id_peminjaman', String(it.id_peminjaman)));
+        var approveBtn = document.createElement('button');
+        approveBtn.className = 'btn btn-sm btn-ok';
+        approveBtn.type = 'submit';
+        approveBtn.textContent = 'Setujui';
+        approveForm.appendChild(approveBtn);
+
+        var details = document.createElement('details');
+        details.className = 'tolak';
+        var summary = document.createElement('summary');
+        summary.className = 'btn btn-sm btn-danger';
+        summary.textContent = 'Tolak';
+        details.appendChild(summary);
+
+        var rejectForm = document.createElement('form');
+        rejectForm.method = 'post';
+        rejectForm.action = 'peminjaman.php';
+        rejectForm.appendChild(makeHidden('_csrf', csrfToken));
+        rejectForm.appendChild(makeHidden('aksi', 'tolak'));
+        rejectForm.appendChild(makeHidden('id_peminjaman', String(it.id_peminjaman)));
+        var field = document.createElement('label');
+        field.className = 'field';
+        field.style.margin = '0 0 .45rem';
+        field.textContent = 'Alasan penolakan';
+        var textarea = document.createElement('textarea');
+        textarea.name = 'catatan';
+        textarea.maxLength = 255;
+        textarea.required = true;
+        field.appendChild(textarea);
+        rejectForm.appendChild(field);
+        var rejectBtn = document.createElement('button');
+        rejectBtn.className = 'btn btn-sm btn-danger';
+        rejectBtn.type = 'submit';
+        rejectBtn.textContent = 'Tolak pengajuan';
+        rejectForm.appendChild(rejectBtn);
+        details.appendChild(rejectForm);
+
+        actions.appendChild(approveForm);
+        actions.appendChild(details);
+        box.appendChild(head);
+        box.appendChild(meta);
+        box.appendChild(actions);
+        notifList.appendChild(box);
+      });
+    };
+
+    var showToast = function (item) {
+      var prev = document.querySelector('.notif-toast');
+      if (prev) prev.remove();
+      var toast = document.createElement('div');
+      toast.className = 'notif-toast';
+      toast.setAttribute('role', 'status');
+      var text = document.createElement('span');
+      text.textContent = item
+        ? 'Pengajuan baru dari ' + item.peminjam + ' (' + item.nama_alat + ')'
+        : 'Ada pengajuan peminjaman baru menunggu persetujuan.';
+      var link = document.createElement('a');
+      link.href = 'peminjaman.php?status=menunggu';
+      link.textContent = 'Tinjau';
+      var close = document.createElement('button');
+      close.type = 'button';
+      close.setAttribute('aria-label', 'Tutup notifikasi');
+      close.textContent = '×';
+      close.addEventListener('click', function () { toast.remove(); });
+      toast.appendChild(text);
+      toast.appendChild(link);
+      toast.appendChild(close);
+      document.body.appendChild(toast);
+      setTimeout(function () { if (toast.parentNode) toast.remove(); }, 8000);
+    };
+
+    notifToggle.addEventListener('click', function (e) {
+      e.stopPropagation();
+      var open = notifPanel.hidden;
+      notifPanel.hidden = !open;
+      notifToggle.setAttribute('aria-expanded', open ? 'true' : 'false');
+    });
+    document.addEventListener('click', function (e) {
+      if (!notifPanel.hidden && !notifWrap.contains(e.target)) {
+        notifPanel.hidden = true;
+        notifToggle.setAttribute('aria-expanded', 'false');
+      }
+    });
+    document.addEventListener('keydown', function (e) {
+      if (e.key === 'Escape' && !notifPanel.hidden) {
+        notifPanel.hidden = true;
+        notifToggle.setAttribute('aria-expanded', 'false');
+      }
+    });
+
+    setInterval(function () {
+      if (document.visibilityState !== 'visible') return;
+      fetch('notifikasi.php', { credentials: 'same-origin' })
+        .then(function (res) { return res.ok ? res.json() : null; })
+        .then(function (data) {
+          if (!data || typeof data.menunggu_pinjam !== 'number') return;
+          setBadge(navPinjam, data.menunggu_pinjam);
+          setBadge(navKembali, data.menunggu_kembali || 0);
+          setBadge(notifBadge, data.menunggu_pinjam);
+          notifToggle.classList.toggle('has-unread', data.menunggu_pinjam > 0);
+          renderNotifItems(Array.isArray(data.items) ? data.items : []);
+          if (data.menunggu_pinjam > lastCount) {
+            showToast(Array.isArray(data.items) && data.items.length ? data.items[0] : null);
+          }
+          lastCount = data.menunggu_pinjam;
+        })
+        .catch(function () {});
+    }, 5000);
   }
 })();

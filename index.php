@@ -88,7 +88,7 @@ if ($staff):
     <div class="empty"><p>Tidak ada pengajuan yang menunggu. Semua sudah diproses.</p></div>
   <?php else: ?>
   <div class="table-wrap"><table>
-    <thead><tr><th>No</th><th>Peminjam</th><th>Alat</th><th class="num">Jumlah</th><th class="num">Stok</th><th>Tanggal pinjam</th></tr></thead>
+    <thead><tr><th>No</th><th>Peminjam</th><th>Alat</th><th class="num">Jumlah</th><th class="num">Stok</th><th>Tanggal pinjam</th><th>Aksi</th></tr></thead>
     <tbody>
     <?php foreach ($menunggu as $r): ?>
       <tr>
@@ -96,6 +96,28 @@ if ($staff):
         <td class="num"><?= (int)$r['jumlah'] ?></td>
         <td class="num"><?= (int)$r['stok'] < (int)$r['jumlah'] ? '<span class="badge badge-danger">' . (int)$r['stok'] . ' (kurang)</span>' : (int)$r['stok'] ?></td>
         <td><?= tgl($r['tgl_pinjam']) ?></td>
+        <td class="actions">
+          <form method="post" action="peminjaman.php">
+            <?= csrf_field() ?>
+            <input type="hidden" name="aksi" value="setujui">
+            <input type="hidden" name="id_peminjaman" value="<?= (int)$r['id_peminjaman'] ?>">
+            <input type="hidden" name="return_to" value="index.php">
+            <button class="btn btn-sm btn-ok" type="submit" title="Setujui pengajuan dan cetak struk">Setujui</button>
+          </form>
+          <details class="tolak">
+            <summary class="btn btn-sm btn-danger">Tolak</summary>
+            <form method="post" action="peminjaman.php">
+              <?= csrf_field() ?>
+              <input type="hidden" name="aksi" value="tolak">
+              <input type="hidden" name="id_peminjaman" value="<?= (int)$r['id_peminjaman'] ?>">
+              <input type="hidden" name="return_to" value="index.php">
+              <label class="field" style="margin:0 0 .5rem">Alasan penolakan
+                <textarea name="catatan" maxlength="255" required></textarea>
+              </label>
+              <button class="btn btn-sm btn-danger" type="submit">Tolak pengajuan</button>
+            </form>
+          </details>
+        </td>
       </tr>
     <?php endforeach; ?>
     </tbody>

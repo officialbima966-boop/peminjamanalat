@@ -48,27 +48,48 @@ $ver = @filemtime(__DIR__ . '/assets/style.css') ?: 1;
 </head>
 <body class="login-body">
 <main class="login">
-  <section class="login-side" aria-hidden="true">
-    <div class="login-tag">
-      <span class="barcode"></span>
-      <span class="login-tag-code">ALT-001</span>
+  <section class="login-side" aria-label="Informasi sistem inventaris">
+    <a class="login-brand" href="login.php" aria-label="<?= e(APP_NAME) ?>">
+      <span class="login-brand-mark" aria-hidden="true"><i></i></span>
+      <span class="login-brand-name"><?= e(APP_NAME) ?><small>INVENTARIS & PEMINJAMAN</small></span>
+    </a>
+    <div class="login-intro">
+      <span class="login-eyebrow">RUANG INVENTARIS</span>
+      <h2>Semua alat<br><span>lebih tertata.</span></h2>
+      <p>Kelola inventaris dan pantau proses peminjaman dengan mudah dalam satu tempat.</p>
     </div>
-    <p class="login-lead">Setiap alat punya kode. Setiap pinjaman punya catatan.</p>
+    <div class="login-art" aria-hidden="true">
+      <span class="login-art-orbit"></span>
+      <div class="login-art-card">
+        <div class="login-art-heading"><span>INVENTARIS SEKOLAH</span><i>ALT-001</i></div>
+        <span class="login-art-barcode"></span>
+        <div class="login-art-meta"><strong>ALAT TERDATA</strong><small>PEMINJAMAN TERKONTROL</small></div>
+      </div>
+      <div class="login-art-chip"><i></i> Sistem aktif</div>
+    </div>
+    <p class="login-side-footer">Rapi dalam pencatatan. Mudah dalam peminjaman.</p>
   </section>
   <section class="login-form">
-    <h1>Masuk ke <?= e(APP_NAME) ?></h1>
-    <p class="muted">Gunakan akun yang diberikan oleh administrator.</p>
-    <?php if ($error): ?><div class="flash flash-error" role="alert"><?= e($error) ?></div><?php endif; ?>
-    <form method="post" autocomplete="on">
-      <?= csrf_field() ?>
-      <label class="field">Username
-        <input type="text" name="username" value="<?= e($username) ?>" required autofocus autocomplete="username">
-      </label>
-      <label class="field">Password
-        <input type="password" name="password" required autocomplete="current-password">
-      </label>
-      <button class="btn btn-primary btn-block" type="submit">Masuk</button>
-    </form>
+    <div class="login-form-inner">
+      <p class="login-eyebrow login-form-eyebrow">AKSES AKUN</p>
+      <h1>Selamat datang</h1>
+      <p class="login-subtitle">Masuk menggunakan akun yang diberikan oleh administrator.</p>
+      <?php if ($error): ?><div class="flash flash-error" role="alert"><?= e($error) ?></div><?php endif; ?>
+      <form method="post" autocomplete="on">
+        <?= csrf_field() ?>
+        <label class="field">Username
+          <input type="text" name="username" value="<?= e($username) ?>" required autofocus autocomplete="username">
+        </label>
+        <label class="field">Password
+          <input type="password" name="password" required autocomplete="current-password">
+        </label>
+        <button class="btn btn-primary btn-block" type="submit">Masuk ke akun</button>
+      </form>
+      <div class="login-form-note">
+        <span aria-hidden="true">i</span>
+        <p>Gunakan akun pribadi Anda. Hubungi administrator jika membutuhkan bantuan akses.</p>
+      </div>
+    </div>
   </section>
 </main>
 </body>

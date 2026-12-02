@@ -1,6 +1,7 @@
 <?php
 require __DIR__ . '/config.php';
 $user = require_role('admin', 'petugas');
+require_once __DIR__ . '/includes/pdf.php';
 $statusList = ['menunggu', 'disetujui', 'ditolak', 'dikembalikan'];
 
 $status = in_array($_GET['status'] ?? '', $statusList, true) ? $_GET['status'] : '';
@@ -44,10 +45,24 @@ if (($_GET['export'] ?? '') === 'csv') {
     exit;
 }
 
+if (($_GET['export'] ?? '') === 'pdf') {
+    $pdf = pdf_report_text($rows, $status, $dari, $sampai, $q, (int)array_sum(array_map(static fn($r) => (int)$r['jumlah'], $rows)), (float)array_sum(array_map(static fn($r) => (float)$r['denda'], $rows)));
+    header('Content-Type: application/pdf');
+    header('Content-Disposition: attachment; filename="laporan-peminjaman-' . date('Ymd') . '.pdf"');
+    header('Content-Length: ' . strlen($pdf));
+    header('Cache-Control: no-store, private');
+    echo $pdf;
+    exit;
+}
+
 $totalUnit  = array_sum(array_map(static fn($r) => (int)$r['jumlah'], $rows));
 $totalDenda = array_sum(array_map(static fn($r) => (float)$r['denda'], $rows));
 $csvUrl = 'laporan.php?' . http_build_query(array_filter(
     ['status' => $status, 'dari' => $dari, 'sampai' => $sampai, 'q' => $q, 'export' => 'csv'],
+    static fn($v) => $v !== '' && $v !== null
+));
+$pdfUrl = 'laporan.php?' . http_build_query(array_filter(
+    ['status' => $status, 'dari' => $dari, 'sampai' => $sampai, 'q' => $q, 'export' => 'pdf'],
     static fn($v) => $v !== '' && $v !== null
 ));
 
@@ -70,6 +85,7 @@ render_header('Laporan peminjaman', 'laporan');
     </form>
     <div class="form-actions" style="margin:0">
       <a class="btn" href="<?= e($csvUrl) ?>">Unduh CSV</a>
+      <a class="btn" href="<?= e($pdfUrl) ?>">Unduh PDF</a>
       <button class="btn btn-primary" type="button" onclick="window.print()">Cetak</button>
     </div>
   </div>

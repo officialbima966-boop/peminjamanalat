@@ -27,7 +27,9 @@ DELIMITER $$
 --
 CREATE DEFINER=`root`@`localhost` PROCEDURE `sp_ajukan_peminjaman` (IN `p_id_user` INT, IN `p_id_alat` INT, IN `p_jumlah` INT, IN `p_tgl_pinjam` DATE, IN `p_tgl_kembali` DATE)   BEGIN
     DECLARE v_user INT DEFAULT NULL;
-    DECLARE v_aktif INT DEFAULT 0;
+    DECLARE v_stok INT DEFAULT NULL;
+    DECLARE v_kondisi VARCHAR(20) DEFAULT NULL;
+    DECLARE v_jumlah_terpakai INT DEFAULT 0;
     DECLARE v_id_baru INT DEFAULT 0;
 
     DECLARE CONTINUE HANDLER FOR NOT FOUND SET v_user = NULL;
@@ -54,20 +56,40 @@ CREATE DEFINER=`root`@`localhost` PROCEDURE `sp_ajukan_peminjaman` (IN `p_id_use
             SET MESSAGE_TEXT = 'Pengajuan gagal: jumlah alat harus lebih dari 0';
     END IF;
 
+    SELECT stok, kondisi INTO v_stok, v_kondisi
+    FROM alat
+    WHERE id_alat = p_id_alat
+    FOR UPDATE;
+
+    IF v_stok IS NULL THEN
+        SIGNAL SQLSTATE '45000'
+            SET MESSAGE_TEXT = 'Pengajuan gagal: alat tidak ditemukan';
+    ELSEIF v_kondisi = 'rusak berat' THEN
+        SIGNAL SQLSTATE '45000'
+            SET MESSAGE_TEXT = 'Pengajuan gagal: alat rusak berat tidak dapat dipinjam';
+    ELSEIF v_stok < p_jumlah THEN
+        SIGNAL SQLSTATE '45000'
+            SET MESSAGE_TEXT = 'Pengajuan gagal: stok alat tidak mencukupi';
+    END IF;
+
     IF p_tgl_kembali < p_tgl_pinjam THEN
         SIGNAL SQLSTATE '45000'
             SET MESSAGE_TEXT = 'Pengajuan gagal: tanggal kembali harus sama atau setelah tanggal pinjam';
     END IF;
 
-    SELECT COUNT(*) INTO v_aktif
+    SELECT COALESCE(SUM(jumlah), 0) INTO v_jumlah_terpakai
     FROM peminjaman
     WHERE id_user = p_id_user
-      AND status IN ('menunggu','disetujui');
+    AND status IN ('menunggu', 'disetujui');
 
-    IF v_aktif >= 3 THEN
+    IF v_jumlah_terpakai + p_jumlah > 3 THEN
         SIGNAL SQLSTATE '45000'
-            SET MESSAGE_TEXT = 'Pengajuan gagal: maksimal 3 peminjaman aktif per peminjam';
+          SET MESSAGE_TEXT = 'Pengajuan gagal: maksimal 3 unit dalam pengajuan menunggu dan pinjaman aktif';
     END IF;
+
+    UPDATE alat
+    SET stok = stok - p_jumlah
+    WHERE id_alat = p_id_alat;
 
     INSERT INTO peminjaman (id_user, id_alat, jumlah, tgl_pinjam, tgl_kembali_rencana)
     VALUES (p_id_user, p_id_alat, p_jumlah, p_tgl_pinjam, p_tgl_kembali);
@@ -122,11 +144,228 @@ CREATE DEFINER=`root`@`localhost` PROCEDURE `sp_proses_pengembalian` (IN `p_id_p
     END IF;
 END$$
 
+CREATE DEFINER=`root`@`localhost` PROCEDURE `sp_ajukan_pengembalian` (
+    IN `p_id_peminjaman` INT,
+    IN `p_id_user` INT,
+    IN `p_catatan` VARCHAR(255)
+)
+BEGIN
+    DECLARE v_id_user INT DEFAULT NULL;
+    DECLARE v_status VARCHAR(20) DEFAULT NULL;
+    DECLARE v_menunggu INT DEFAULT 0;
+    DECLARE v_id_baru INT DEFAULT 0;
+
+    DECLARE CONTINUE HANDLER FOR NOT FOUND
+    BEGIN
+        SET v_id_user = NULL;
+        SET v_status = NULL;
+    END;
+    DECLARE EXIT HANDLER FOR SQLEXCEPTION
+    BEGIN
+        ROLLBACK;
+        RESIGNAL;
+    END;
+
+    START TRANSACTION;
+    SELECT id_user, status
+      INTO v_id_user, v_status
+    FROM peminjaman
+    WHERE id_peminjaman = p_id_peminjaman
+    FOR UPDATE;
+
+    IF v_id_user IS NULL OR v_id_user <> p_id_user THEN
+        SIGNAL SQLSTATE '45000'
+            SET MESSAGE_TEXT = 'Pengajuan pengembalian gagal: pinjaman tidak ditemukan';
+    ELSEIF v_status <> 'disetujui' THEN
+        SIGNAL SQLSTATE '45000'
+            SET MESSAGE_TEXT = 'Pengajuan pengembalian gagal: pinjaman tidak berstatus disetujui';
+    END IF;
+
+    SELECT COUNT(*) INTO v_menunggu
+    FROM pengajuan_pengembalian
+    WHERE id_peminjaman = p_id_peminjaman
+      AND status = 'menunggu';
+
+    IF v_menunggu > 0 THEN
+        SIGNAL SQLSTATE '45000'
+            SET MESSAGE_TEXT = 'Pengajuan pengembalian masih menunggu pemeriksaan petugas';
+    END IF;
+
+    INSERT INTO pengajuan_pengembalian (id_peminjaman, id_user, catatan_peminjam)
+    VALUES (p_id_peminjaman, p_id_user, NULLIF(TRIM(p_catatan), ''));
+    SET v_id_baru = LAST_INSERT_ID();
+
+    COMMIT;
+    SELECT v_id_baru AS id_pengajuan, 'PENGAJUAN BERHASIL' AS hasil;
+END$$
+
+CREATE DEFINER=`root`@`localhost` PROCEDURE `sp_setujui_pengembalian` (
+    IN `p_id_pengajuan` INT,
+    IN `p_id_petugas` INT,
+    IN `p_tgl_kembali` DATE,
+    IN `p_kondisi` VARCHAR(20),
+    IN `p_catatan` VARCHAR(255)
+)
+BEGIN
+    DECLARE v_status_pengajuan VARCHAR(20) DEFAULT NULL;
+    DECLARE v_status_peminjaman VARCHAR(20) DEFAULT NULL;
+    DECLARE v_id_peminjaman INT DEFAULT NULL;
+    DECLARE v_id_user_pengajuan INT DEFAULT NULL;
+    DECLARE v_id_user_peminjaman INT DEFAULT NULL;
+    DECLARE v_tgl_pinjam DATE DEFAULT NULL;
+    DECLARE v_rencana DATE DEFAULT NULL;
+    DECLARE v_jumlah INT DEFAULT 0;
+    DECLARE v_hari INT DEFAULT 0;
+    DECLARE v_denda DECIMAL(10,2) DEFAULT 0.00;
+
+    DECLARE CONTINUE HANDLER FOR NOT FOUND
+    BEGIN
+        SET v_status_pengajuan = NULL;
+        SET v_status_peminjaman = NULL;
+    END;
+    DECLARE EXIT HANDLER FOR SQLEXCEPTION
+    BEGIN
+        ROLLBACK;
+        RESIGNAL;
+    END;
+
+    START TRANSACTION;
+    SELECT status, id_peminjaman, id_user
+      INTO v_status_pengajuan, v_id_peminjaman, v_id_user_pengajuan
+    FROM pengajuan_pengembalian
+    WHERE id_pengajuan = p_id_pengajuan
+    FOR UPDATE;
+
+    IF v_status_pengajuan IS NULL THEN
+        SIGNAL SQLSTATE '45000'
+            SET MESSAGE_TEXT = 'Pengajuan pengembalian tidak ditemukan';
+    ELSEIF v_status_pengajuan <> 'menunggu' THEN
+        SIGNAL SQLSTATE '45000'
+            SET MESSAGE_TEXT = 'Pengajuan pengembalian sudah diproses';
+    END IF;
+
+    SELECT status, id_user, tgl_pinjam, tgl_kembali_rencana, jumlah
+      INTO v_status_peminjaman, v_id_user_peminjaman, v_tgl_pinjam, v_rencana, v_jumlah
+    FROM peminjaman
+    WHERE id_peminjaman = v_id_peminjaman
+    FOR UPDATE;
+
+    IF v_status_peminjaman IS NULL OR v_id_user_peminjaman <> v_id_user_pengajuan THEN
+        SIGNAL SQLSTATE '45000'
+            SET MESSAGE_TEXT = 'Data pinjaman tidak valid';
+    ELSEIF v_status_peminjaman <> 'disetujui' THEN
+        SIGNAL SQLSTATE '45000'
+            SET MESSAGE_TEXT = 'Pinjaman tidak lagi berstatus disetujui';
+    ELSEIF p_tgl_kembali IS NULL OR p_tgl_kembali < v_tgl_pinjam OR p_tgl_kembali > CURDATE() THEN
+        SIGNAL SQLSTATE '45000'
+            SET MESSAGE_TEXT = 'Tanggal kembali tidak valid';
+    ELSEIF p_kondisi IS NULL OR p_kondisi NOT IN ('baik', 'rusak ringan', 'rusak berat') THEN
+        SIGNAL SQLSTATE '45000'
+            SET MESSAGE_TEXT = 'Kondisi alat saat kembali tidak valid';
+    END IF;
+
+    SET v_hari = GREATEST(DATEDIFF(p_tgl_kembali, v_rencana), 0);
+    SET v_denda = fn_hitung_denda(v_rencana, p_tgl_kembali, v_jumlah);
+
+    INSERT INTO pengembalian (
+        id_peminjaman, id_petugas, tgl_kembali,
+        kondisi_kembali, hari_terlambat, denda, catatan
+    ) VALUES (
+        v_id_peminjaman, p_id_petugas, p_tgl_kembali,
+        p_kondisi, v_hari, v_denda, NULLIF(TRIM(p_catatan), '')
+    );
+
+    UPDATE pengajuan_pengembalian
+    SET status = 'disetujui',
+        id_petugas = p_id_petugas,
+        catatan_petugas = NULLIF(TRIM(p_catatan), '')
+    WHERE id_pengajuan = p_id_pengajuan;
+
+    COMMIT;
+    SELECT v_hari AS hari_terlambat, v_denda AS denda,
+           'PENGEMBALIAN BERHASIL' AS hasil;
+END$$
+
+CREATE DEFINER=`root`@`localhost` PROCEDURE `sp_tolak_pengembalian` (
+    IN `p_id_pengajuan` INT,
+    IN `p_id_petugas` INT,
+    IN `p_catatan` VARCHAR(255)
+)
+BEGIN
+    UPDATE pengajuan_pengembalian
+    SET status = 'ditolak',
+        id_petugas = p_id_petugas,
+        catatan_petugas = p_catatan
+    WHERE id_pengajuan = p_id_pengajuan
+      AND status = 'menunggu';
+
+    IF ROW_COUNT() = 1 THEN
+        SELECT 'PENGAJUAN DITOLAK' AS hasil;
+    ELSE
+        SELECT 'GAGAL: pengajuan tidak ditemukan atau sudah diproses' AS hasil;
+    END IF;
+END$$
+
 CREATE DEFINER=`root`@`localhost` PROCEDURE `sp_setujui_peminjaman` (IN `p_id_peminjaman` INT, IN `p_id_petugas` INT)   BEGIN
+    DECLARE v_status VARCHAR(20) DEFAULT NULL;
+    DECLARE v_id_user INT DEFAULT NULL;
+    DECLARE v_user_terkunci INT DEFAULT NULL;
+    DECLARE v_jumlah_disetujui INT DEFAULT 0;
+    DECLARE v_jumlah_pengajuan INT DEFAULT 0;
+
+    DECLARE CONTINUE HANDLER FOR NOT FOUND SET v_status = NULL;
+    DECLARE EXIT HANDLER FOR SQLEXCEPTION
+    BEGIN
+        ROLLBACK;
+        RESIGNAL;
+    END;
+
+    START TRANSACTION;
+    SELECT status, id_user, jumlah
+      INTO v_status, v_id_user, v_jumlah_pengajuan
+    FROM peminjaman
+    WHERE id_peminjaman = p_id_peminjaman
+    FOR UPDATE;
+
+    IF v_status IS NULL THEN
+        ROLLBACK;
+        SELECT 'GAGAL: data peminjaman tidak ditemukan' AS hasil;
+    ELSEIF v_status <> 'menunggu' THEN
+        ROLLBACK;
+        SELECT 'GAGAL: status peminjaman bukan menunggu' AS hasil;
+    ELSE
+        -- Serialisasi persetujuan agar beberapa petugas tidak melewati batas aktif peminjam.
+        SELECT id_user INTO v_user_terkunci
+        FROM users
+        WHERE id_user = v_id_user
+        FOR UPDATE;
+
+        SELECT COALESCE(SUM(jumlah), 0) INTO v_jumlah_disetujui
+        FROM peminjaman
+        WHERE id_user = v_id_user
+          AND status = 'disetujui';
+
+        IF v_user_terkunci IS NULL THEN
+            ROLLBACK;
+            SELECT 'GAGAL: data peminjam tidak ditemukan' AS hasil;
+        ELSEIF v_jumlah_disetujui + v_jumlah_pengajuan > 3 THEN
+            ROLLBACK;
+            SELECT 'GAGAL: persetujuan ini akan melebihi maksimal 3 unit aktif; tolak pengajuan ini atau minta peminjam mengurangi jumlah' AS hasil;
+        ELSE
+            UPDATE peminjaman
+            SET status = 'disetujui', id_petugas = p_id_petugas
+            WHERE id_peminjaman = p_id_peminjaman;
+
+            COMMIT;
+            SELECT 'BERHASIL: peminjaman disetujui, stok yang dicadangkan dipertahankan' AS hasil;
+        END IF;
+    END IF;
+END$$
+
+CREATE DEFINER=`root`@`localhost` PROCEDURE `sp_tolak_peminjaman` (IN `p_id_peminjaman` INT, IN `p_id_petugas` INT, IN `p_catatan` VARCHAR(255))   BEGIN
     DECLARE v_status VARCHAR(20) DEFAULT NULL;
     DECLARE v_id_alat INT DEFAULT NULL;
     DECLARE v_jumlah INT DEFAULT 0;
-    DECLARE v_stok INT DEFAULT NULL;
 
     DECLARE CONTINUE HANDLER FOR NOT FOUND SET v_status = NULL;
     DECLARE EXIT HANDLER FOR SQLEXCEPTION
@@ -142,47 +381,21 @@ CREATE DEFINER=`root`@`localhost` PROCEDURE `sp_setujui_peminjaman` (IN `p_id_pe
     WHERE id_peminjaman = p_id_peminjaman
     FOR UPDATE;
 
-    IF v_status IS NULL THEN
-        ROLLBACK;
-        SELECT 'GAGAL: data peminjaman tidak ditemukan' AS hasil;
-    ELSEIF v_status <> 'menunggu' THEN
-        ROLLBACK;
-        SELECT 'GAGAL: status peminjaman bukan menunggu' AS hasil;
+    IF v_status = 'menunggu' THEN
+        UPDATE alat
+        SET stok = stok + v_jumlah
+        WHERE id_alat = v_id_alat;
+
+        UPDATE peminjaman
+        SET status = 'ditolak',
+            id_petugas = p_id_petugas,
+            catatan = p_catatan
+        WHERE id_peminjaman = p_id_peminjaman;
+
+        COMMIT;
+        SELECT 'BERHASIL: pengajuan ditolak dan stok dikembalikan' AS hasil;
     ELSE
-        SELECT stok INTO v_stok
-        FROM alat
-        WHERE id_alat = v_id_alat
-        FOR UPDATE;
-
-        IF v_stok IS NULL OR v_stok < v_jumlah THEN
-            ROLLBACK;
-            SELECT 'GAGAL: stok alat tidak mencukupi' AS hasil;
-        ELSE
-            UPDATE alat
-            SET stok = stok - v_jumlah
-            WHERE id_alat = v_id_alat;
-
-            UPDATE peminjaman
-            SET status = 'disetujui', id_petugas = p_id_petugas
-            WHERE id_peminjaman = p_id_peminjaman;
-
-            COMMIT;
-            SELECT 'BERHASIL: peminjaman disetujui dan stok dikurangi' AS hasil;
-        END IF;
-    END IF;
-END$$
-
-CREATE DEFINER=`root`@`localhost` PROCEDURE `sp_tolak_peminjaman` (IN `p_id_peminjaman` INT, IN `p_id_petugas` INT, IN `p_catatan` VARCHAR(255))   BEGIN
-    UPDATE peminjaman
-    SET status = 'ditolak',
-        id_petugas = p_id_petugas,
-        catatan = p_catatan
-    WHERE id_peminjaman = p_id_peminjaman
-      AND status = 'menunggu';
-
-    IF ROW_COUNT() = 1 THEN
-        SELECT 'BERHASIL: pengajuan ditolak' AS hasil;
-    ELSE
+        ROLLBACK;
         SELECT 'GAGAL: data tidak ditemukan atau status bukan menunggu' AS hasil;
     END IF;
 END$$
@@ -204,7 +417,7 @@ CREATE DEFINER=`root`@`localhost` FUNCTION `fn_pinjam_aktif` (`p_id_user` INT) R
     SELECT COUNT(*) INTO v_total
     FROM peminjaman
     WHERE id_user = p_id_user
-      AND status IN ('menunggu','disetujui');
+      AND status = 'disetujui';
     RETURN v_total;
 END$$
 
@@ -345,6 +558,15 @@ INSERT INTO `peminjaman` (`id_peminjaman`, `id_user`, `id_alat`, `id_petugas`, `
 (5, 3, 4, NULL, 1, '2026-11-30 11:19:59', '2026-11-30', '2026-12-03', 'menunggu', NULL),
 (6, 4, 6, 2, 1, '2026-11-30 11:47:23', '2026-11-20', '2026-11-25', 'disetujui', NULL);
 
+UPDATE alat a
+JOIN (
+    SELECT id_alat, SUM(jumlah) AS jumlah_dicadangkan
+    FROM peminjaman
+    WHERE status = 'menunggu'
+    GROUP BY id_alat
+) AS pengajuan ON pengajuan.id_alat = a.id_alat
+SET a.stok = a.stok - pengajuan.jumlah_dicadangkan;
+
 --
 -- Trigger `peminjaman`
 --
@@ -388,6 +610,21 @@ CREATE TABLE `pengembalian` (
   `hari_terlambat` int(11) NOT NULL DEFAULT 0,
   `denda` decimal(10,2) NOT NULL DEFAULT 0.00,
   `catatan` varchar(255) DEFAULT NULL
+) ;
+
+--
+-- Struktur dari tabel `pengajuan_pengembalian`
+--
+
+CREATE TABLE `pengajuan_pengembalian` (
+  `id_pengajuan` int(11) NOT NULL,
+  `id_peminjaman` int(11) NOT NULL,
+  `id_user` int(11) NOT NULL,
+  `tgl_pengajuan` datetime NOT NULL DEFAULT current_timestamp(),
+  `catatan_peminjam` varchar(255) DEFAULT NULL,
+  `status` enum('menunggu','disetujui','ditolak') NOT NULL DEFAULT 'menunggu',
+  `id_petugas` int(11) DEFAULT NULL,
+  `catatan_petugas` varchar(255) DEFAULT NULL
 ) ;
 
 --
@@ -462,6 +699,7 @@ CREATE TABLE `v_inventaris_alat` (
 ,`nama_kategori` varchar(50)
 ,`kondisi` enum('baik','rusak ringan','rusak berat')
 ,`stok_tersedia` int(11)
+,`menunggu_persetujuan` decimal(32,0)
 ,`sedang_dipinjam` decimal(32,0)
 ,`total_aset` decimal(33,0)
 );
@@ -492,7 +730,26 @@ CREATE TABLE `v_laporan_peminjaman` (
 --
 DROP TABLE IF EXISTS `v_inventaris_alat`;
 
-CREATE ALGORITHM=UNDEFINED DEFINER=`root`@`localhost` SQL SECURITY DEFINER VIEW `v_inventaris_alat`  AS SELECT `a`.`id_alat` AS `id_alat`, `a`.`kode_alat` AS `kode_alat`, `a`.`barcode` AS `barcode`, `a`.`nama_alat` AS `nama_alat`, `k`.`nama_kategori` AS `nama_kategori`, `a`.`kondisi` AS `kondisi`, `a`.`stok` AS `stok_tersedia`, coalesce(`pinjam`.`sedang_dipinjam`,0) AS `sedang_dipinjam`, `a`.`stok`+ coalesce(`pinjam`.`sedang_dipinjam`,0) AS `total_aset` FROM ((`alat` `a` join `kategori` `k` on(`k`.`id_kategori` = `a`.`id_kategori`)) left join (select `peminjaman`.`id_alat` AS `id_alat`,sum(`peminjaman`.`jumlah`) AS `sedang_dipinjam` from `peminjaman` where `peminjaman`.`status` = 'disetujui' group by `peminjaman`.`id_alat`) `pinjam` on(`pinjam`.`id_alat` = `a`.`id_alat`)) ;
+CREATE ALGORITHM=UNDEFINED DEFINER=`root`@`localhost` SQL SECURITY DEFINER VIEW `v_inventaris_alat` AS
+SELECT a.id_alat, a.kode_alat, a.barcode, a.nama_alat, k.nama_kategori,
+       a.kondisi, a.stok AS stok_tersedia,
+       COALESCE(pengajuan.menunggu_persetujuan, 0) AS menunggu_persetujuan,
+       COALESCE(pinjam.sedang_dipinjam, 0) AS sedang_dipinjam,
+       a.stok + COALESCE(pengajuan.menunggu_persetujuan, 0) + COALESCE(pinjam.sedang_dipinjam, 0) AS total_aset
+FROM alat a
+JOIN kategori k ON k.id_kategori = a.id_kategori
+LEFT JOIN (
+    SELECT id_alat, SUM(jumlah) AS menunggu_persetujuan
+    FROM peminjaman
+    WHERE status = 'menunggu'
+    GROUP BY id_alat
+) AS pengajuan ON pengajuan.id_alat = a.id_alat
+LEFT JOIN (
+    SELECT id_alat, SUM(jumlah) AS sedang_dipinjam
+    FROM peminjaman
+    WHERE status = 'disetujui'
+    GROUP BY id_alat
+) AS pinjam ON pinjam.id_alat = a.id_alat;
 
 -- --------------------------------------------------------
 
@@ -551,6 +808,16 @@ ALTER TABLE `pengembalian`
   ADD KEY `fk_pengembalian_petugas` (`id_petugas`);
 
 --
+-- Indeks untuk tabel `pengajuan_pengembalian`
+--
+ALTER TABLE `pengajuan_pengembalian`
+  ADD PRIMARY KEY (`id_pengajuan`),
+  ADD KEY `idx_pengajuan_pengembalian_status` (`status`, `tgl_pengajuan`),
+  ADD KEY `fk_pengajuan_pengembalian_peminjaman` (`id_peminjaman`),
+  ADD KEY `fk_pengajuan_pengembalian_user` (`id_user`),
+  ADD KEY `fk_pengajuan_pengembalian_petugas` (`id_petugas`);
+
+--
 -- Indeks untuk tabel `users`
 --
 ALTER TABLE `users`
@@ -592,6 +859,12 @@ ALTER TABLE `pengembalian`
   MODIFY `id_pengembalian` int(11) NOT NULL AUTO_INCREMENT;
 
 --
+-- AUTO_INCREMENT untuk tabel `pengajuan_pengembalian`
+--
+ALTER TABLE `pengajuan_pengembalian`
+  MODIFY `id_pengajuan` int(11) NOT NULL AUTO_INCREMENT;
+
+--
 -- AUTO_INCREMENT untuk tabel `users`
 --
 ALTER TABLE `users`
@@ -627,6 +900,14 @@ ALTER TABLE `peminjaman`
 ALTER TABLE `pengembalian`
   ADD CONSTRAINT `fk_pengembalian_peminjaman` FOREIGN KEY (`id_peminjaman`) REFERENCES `peminjaman` (`id_peminjaman`) ON UPDATE CASCADE,
   ADD CONSTRAINT `fk_pengembalian_petugas` FOREIGN KEY (`id_petugas`) REFERENCES `users` (`id_user`) ON UPDATE CASCADE;
+
+--
+-- Ketidakleluasaan untuk tabel `pengajuan_pengembalian`
+--
+ALTER TABLE `pengajuan_pengembalian`
+  ADD CONSTRAINT `fk_pengajuan_pengembalian_peminjaman` FOREIGN KEY (`id_peminjaman`) REFERENCES `peminjaman` (`id_peminjaman`) ON UPDATE CASCADE,
+  ADD CONSTRAINT `fk_pengajuan_pengembalian_user` FOREIGN KEY (`id_user`) REFERENCES `users` (`id_user`) ON UPDATE CASCADE,
+  ADD CONSTRAINT `fk_pengajuan_pengembalian_petugas` FOREIGN KEY (`id_petugas`) REFERENCES `users` (`id_user`) ON DELETE SET NULL ON UPDATE CASCADE;
 COMMIT;
 
 /*!40101 SET CHARACTER_SET_CLIENT=@OLD_CHARACTER_SET_CLIENT */;

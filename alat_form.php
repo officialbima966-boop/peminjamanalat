@@ -78,7 +78,7 @@ render_header($alat ? 'Ubah alat' : 'Tambah alat', 'alat');
 <div class="panel form-narrow">
   <div class="panel-body">
     <?php foreach ($errors as $er): ?><div class="flash flash-error" role="alert"><?= e($er) ?></div><?php endforeach; ?>
-    <form method="post">
+    <form method="post" data-new-item="<?= $alat ? '0' : '1' ?>">
       <?= csrf_field() ?>
       <input type="hidden" name="id_alat" value="<?= (int)$id ?>">
       <?php if ($returnToLabels): ?><input type="hidden" name="return_to" value="label_barcode.php"><?php endif; ?>
@@ -94,7 +94,7 @@ render_header($alat ? 'Ubah alat' : 'Tambah alat', 'alat');
             <button class="btn btn-sm scan-form-button" type="button" id="startBarcodeScan" data-scan-target="barcode" aria-haspopup="dialog">Pindai kamera</button>
           </div>
           <input type="hidden" id="barcodeDipindai" name="barcode_dipindai" value="0">
-          <small>Pindai barcode untuk mengisi kode alat otomatis. Kode alat maksimal 20 karakter.</small>
+          <small>Saat menambah alat, barcode otomatis mengikuti kode alat. Anda juga bisa memindai barcode untuk mengisi kode otomatis.</small>
         </div>
       </div>
       <label class="field">Nama alat

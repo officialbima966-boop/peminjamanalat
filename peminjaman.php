@@ -10,7 +10,9 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
     csrf_verify();
     $id   = (int)($_POST['id_peminjaman'] ?? 0);
     $aksi = $_POST['aksi'] ?? '';
-    $back = in_array($_POST['status'] ?? '', $statusList, true) ? '?status=' . $_POST['status'] : '';
+    $statusFilter = in_array($_POST['status'] ?? '', $statusList, true) ? $_POST['status'] : '';
+    $returnTo = ($_POST['return_to'] ?? '') === 'index.php' ? 'index.php' : 'peminjaman.php';
+    $back = $returnTo === 'index.php' ? '' : ($statusFilter !== '' ? '?status=' . $statusFilter : '');
 
     try {
         if ($aksi === 'setujui') {
@@ -18,7 +20,13 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
             $hasil = (string)($r['hasil'] ?? '');
             $ok = str_starts_with($hasil, 'BERHASIL');
             $pesan = ucfirst(strtolower(preg_replace('/^(BERHASIL|GAGAL):\s*/', '', $hasil)));
-            set_flash($ok ? 'ok' : 'error', ($ok ? 'Pengajuan #' . $id . ' disetujui. ' : 'Pengajuan #' . $id . ' tidak disetujui. ') . $pesan . '.');
+            set_flash($ok ? 'ok' : 'error', $ok
+                ? 'Pengajuan #' . $id . ' disetujui. Cetak dan serahkan struk peminjaman ini kepada peminjam.'
+                : 'Pengajuan #' . $id . ' tidak disetujui. ' . $pesan . '.');
+            if ($ok) {
+                $strukUrl = 'struk.php?id=' . $id . '&cetak=1' . ($statusFilter !== '' ? '&status=' . $statusFilter : '');
+                redirect($strukUrl);
+            }
         } elseif ($aksi === 'tolak') {
             $catatan = post_str('catatan', 255);
             if ($catatan === '') {
@@ -27,13 +35,15 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                 $r = call_proc('CALL sp_tolak_peminjaman(?, ?, ?)', [$id, $u['id_user'], $catatan]);
                 $hasil = (string)($r['hasil'] ?? '');
                 $ok = str_starts_with($hasil, 'BERHASIL');
-                set_flash($ok ? 'ok' : 'error', $ok ? 'Pengajuan #' . $id . ' ditolak.' : ucfirst(strtolower(preg_replace('/^GAGAL:\s*/', '', $hasil))) . '.');
+                set_flash($ok ? 'ok' : 'error', $ok
+                    ? 'Pengajuan #' . $id . ' ditolak dan stok dikembalikan ke tersedia.'
+                    : ucfirst(strtolower(preg_replace('/^GAGAL:\s*/', '', $hasil))) . '.');
             }
         }
     } catch (PDOException $e) {
         set_flash('error', pdo_pesan($e, 'Aksi gagal diproses.'));
     }
-    redirect('peminjaman.php' . $back);
+    redirect($returnTo . $back);
 }
 
 /* ---------- Daftar ---------- */
@@ -107,7 +117,7 @@ render_header($staff ? 'Peminjaman' : 'Peminjaman saya', 'peminjaman');
       <thead>
         <tr>
           <th>No</th><?php if ($staff): ?><th>Peminjam</th><?php endif; ?><th>Alat</th><th class="num">Jumlah</th>
-          <th>Pinjam</th><th>Rencana kembali</th><th>Status</th><th>Keterangan</th><?php if ($staff): ?><th></th><?php endif; ?>
+          <th>Pinjam</th><th>Rencana kembali</th><th>Status</th><th>Keterangan</th><?php if (!$staff): ?><th>Bukti</th><?php endif; ?><?php if ($staff): ?><th>Aksi</th><?php endif; ?>
         </tr>
       </thead>
       <tbody>
@@ -141,7 +151,7 @@ render_header($staff ? 'Peminjaman' : 'Peminjaman saya', 'peminjaman');
                 <input type="hidden" name="aksi" value="setujui">
                 <input type="hidden" name="id_peminjaman" value="<?= (int)$r['id_peminjaman'] ?>">
                 <input type="hidden" name="status" value="<?= e($status) ?>">
-                <button class="btn btn-sm btn-ok" type="submit" title="Stok tersedia: <?= (int)$r['stok_alat'] ?>">Setujui</button>
+                <button class="btn btn-sm btn-ok" type="submit" title="Stok tersisa setelah jumlah pengajuan dicadangkan: <?= (int)$r['stok_alat'] ?>">Setujui</button>
               </form>
               <details class="tolak">
                 <summary class="btn btn-sm btn-danger">Tolak</summary>
@@ -157,7 +167,10 @@ render_header($staff ? 'Peminjaman' : 'Peminjaman saya', 'peminjaman');
                 </form>
               </details>
             <?php elseif ($r['status'] === 'disetujui'): ?>
+              <a class="btn btn-sm" href="struk.php?id=<?= (int)$r['id_peminjaman'] ?><?= $status !== '' ? '&amp;status=' . e($status) : '' ?>">Cetak struk</a>
               <a class="btn btn-sm btn-primary" href="pengembalian.php?id=<?= (int)$r['id_peminjaman'] ?>">Proses pengembalian</a>
+            <?php else: ?>
+              <a class="btn btn-sm" href="struk.php?id=<?= (int)$r['id_peminjaman'] ?><?= $status !== '' ? '&amp;status=' . e($status) : '' ?>">Lihat struk</a>
             <?php endif; ?>
           </td>
           <?php endif; ?>

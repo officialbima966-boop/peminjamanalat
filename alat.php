@@ -25,9 +25,9 @@ $kat = trim((string)($_GET['kategori'] ?? ''));
 $where = [];
 $params = [];
 if ($q !== '') {
-    $where[] = '(v.nama_alat LIKE ? OR v.kode_alat LIKE ? OR v.barcode LIKE ?)';
+    $where[] = '(v.nama_alat LIKE ? OR v.kode_alat LIKE ? OR v.barcode LIKE ? OR ? LIKE CONCAT(v.barcode, \'-%\'))';
     $like = '%' . like_escape($q) . '%';
-    array_push($params, $like, $like, $like);
+    array_push($params, $like, $like, $like, $q);
 }
 if ($kat !== '') {
     $where[] = 'v.nama_kategori = ?';
@@ -75,7 +75,7 @@ render_header('Katalog alat', 'alat');
       <thead>
         <tr>
           <th>Kode</th><th>Nama alat</th><th>Barcode (scan)</th><th>Kategori</th><th>Kondisi</th>
-          <th>Tersedia</th><th class="num">Dipinjam</th><th class="num">Total aset</th><th></th>
+          <th>Tersedia</th><th class="num">Dicadangkan</th><th class="num">Dipinjam</th><th class="num">Total aset</th><th></th>
         </tr>
       </thead>
       <tbody>
@@ -98,10 +98,11 @@ render_header('Katalog alat', 'alat');
               <span class="meter-bar"><i class="<?= (int)$r['stok_tersedia'] <= 2 ? 'low' : '' ?>" style="width:<?= $pct ?>%"></i></span>
             </div>
           </td>
+          <td class="num"><?= (int)$r['menunggu_persetujuan'] ?></td>
           <td class="num"><?= (int)$r['sedang_dipinjam'] ?></td>
           <td class="num"><?= (int)$r['total_aset'] ?></td>
           <td class="actions">
-            <a class="btn btn-sm" href="label_barcode.php?id=<?= (int)$r['id_alat'] ?>" target="_blank" rel="noopener">Cetak label</a>
+            <?php if ($staff): ?><a class="btn btn-sm" href="label_barcode.php?id=<?= (int)$r['id_alat'] ?>" target="_blank" rel="noopener">Cetak label</a><?php endif; ?>
             <?php if ($user['role'] === 'peminjam'): ?>
               <?php if ($bisa): ?>
                 <a class="btn btn-sm btn-primary" href="ajukan.php?id_alat=<?= (int)$r['id_alat'] ?>">Ajukan</a>
